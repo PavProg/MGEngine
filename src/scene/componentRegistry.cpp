@@ -157,7 +157,7 @@ namespace {
 			renderer.primitiveType = PrimitiveType::None;
 			renderer.mesh = resources->LoadAsync<Mesh>(mesh);
 			renderer.texture = resources->LoadAsync<Texture>(texture);
-			renderer.shader = resources->Load<ShaderProgram>(shader); // TODO
+			renderer.shader = resources->LoadAsync<ShaderProgram>(shader);
 
 			if (!renderer.shader)
 			{

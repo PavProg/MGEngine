@@ -6,11 +6,15 @@
 #include "MeshLoader.hpp"
 #include "TextureLoader.hpp" 
 #include "core/profiler.hpp"
+#include <cassert>
 
 // instantiation шаблона
 template<typename T>
 std::shared_ptr<Resource<T>> ResourceManager::Load(const std::string& path) {
-	std::type_index typeKey = std::type_index(typeid(T));
+	assert(std::this_thread::get_id() == m_mainThread);
+    if (m_stopping) return nullptr;
+    if constexpr (std::is_same_v<T, ShaderProgram>) return LoadShader(path, JobPriority::Normal, false);
+    std::type_index typeKey = std::type_index(typeid(T));
 	auto& typeCache = m_caches[typeKey];
 
 	auto it = typeCache.find(path);
@@ -40,8 +44,11 @@ std::shared_ptr<Resource<T>> ResourceManager::Load(const std::string& path) {
 
 template<typename T>
 std::shared_ptr<Resource<T>> ResourceManager::LoadAsync(const std::string& path, JobPriority priority) {
-	static_assert(std::is_same_v<T, Mesh> || std::is_same_v<T, Texture>,
-		"LoadAsync поддерживает только Mesh и Texture");
+	assert(std::this_thread::get_id() == m_mainThread);
+    if (m_stopping) return nullptr;
+    if constexpr (std::is_same_v<T, ShaderProgram>) return LoadShader(path, priority, true);
+    static_assert(std::is_same_v<T, ShaderProgram> || std::is_same_v<T, Mesh> || std::is_same_v<T, Texture>,
+		"Unsupported async resource type");
 
 	auto& typeCache = m_caches[std::type_index(typeid(T))];
 

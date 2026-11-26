@@ -304,7 +304,7 @@ void Application::CreateDemoLoadedEntities() {
     // Загружаем 3 типа ресурсов
     auto mesh = resourceManager->LoadAsync<Mesh>("assets/models/quad.obj", JobPriority::High);
     auto texture = resourceManager->LoadAsync<Texture>("assets/textures/test.png", JobPriority::High);
-    auto shader = resourceManager->Load<ShaderProgram>("assets/shaders/model"); // TODO LoadAsync
+    auto shader = resourceManager->LoadAsync<ShaderProgram>("assets/shaders/model");
 
     if (!mesh || !texture || !shader) {
         Logger::Error("Demo: one of the resources failed to load");
@@ -443,6 +443,7 @@ void Application::Shutdown() {
     Logger::Warning("Shutting down application");
 
     // 1. Сначала потоки
+    if (resourceManager) resourceManager->StopRequests();
     if (jobs) jobs->Shutdown();
     if (resourceManager) resourceManager->DropPendingUploads();
 

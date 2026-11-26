@@ -14,8 +14,9 @@ class LoadQueue {
 public:
 	void SetJobSystem(JobSystem* jobs) { m_jobs = jobs;  }
 	
-	void Submit(std::function<void()> job, JobPriority priority = JobPriority::Normal) {
-		if (m_jobs) m_jobs->Submit(std::move(job), priority);
+	void Submit(std::function<void()> job, JobPriority priority = JobPriority::Normal,
+        std::function<void()> onCancelled = {}) {
+		if (m_jobs) m_jobs->Submit(std::move(job), priority, std::move(onCancelled));
 		else job();
 	}
 

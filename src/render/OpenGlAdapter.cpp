@@ -338,7 +338,8 @@ void OpenGLAdapter::ReleaseTexture(GPUTexture& t) {
 }
 
 GPUShader OpenGLAdapter::CompileShader(const std::string& vsSrc, const std::string& fsSrc) {
-    auto compile = [](GLenum type, const std::string& src) -> GLuint {
+    std::string error;
+    auto compile = [&error](GLenum type, const std::string& src) -> GLuint {
         GLuint sh = glCreateShader(type);
         const char* srcPtr = src.c_str();
         glShaderSource(sh, 1, &srcPtr, nullptr);
@@ -349,7 +350,8 @@ GPUShader OpenGLAdapter::CompileShader(const std::string& vsSrc, const std::stri
         if (!ok) {
             char log[1024];
             glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
-            Logger::Error(std::string("Shader compile error: ") + log);
+            error += std::string("Shader compile error: ") + log;
+            Logger::Error(error);
             glDeleteShader(sh);
             return 0;
         }
@@ -361,7 +363,7 @@ GPUShader OpenGLAdapter::CompileShader(const std::string& vsSrc, const std::stri
     if (vs == 0 || fs == 0) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
-        return {};
+        return {0, error};
     }
 
     GLuint program = glCreateProgram();
@@ -378,7 +380,7 @@ GPUShader OpenGLAdapter::CompileShader(const std::string& vsSrc, const std::stri
         glDeleteShader(vs);
         glDeleteShader(fs);
         glDeleteProgram(program);
-        return {};
+        return {0, std::string("Shader link error: ") + log};
     }
 
     // После линковки в program удалить шейдеры

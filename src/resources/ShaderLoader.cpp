@@ -1,112 +1,54 @@
 #include "ShaderLoader.hpp"
-#include "ResourceManager.hpp"
 #include "render/IRenderAdapter.hpp"
-#include "logger/logger.hpp"
 #include "core/profiler.hpp"
-
-#include <filesystem>
-#include <sstream>
 #include <fstream>
-
-namespace {
-	std::string ReadFile(const std::string& path) {
-		std::ifstream f(path);
-		if (!f.is_open()) return {};
-		std::stringstream ss;
-		ss << f.rdbuf();
-		return ss.str();
-	}
-
-	std::filesystem::file_time_type LatestWriteTime(const std::string& basePath) {
-		std::error_code ec;
-		auto tVert = std::filesystem::last_write_time(basePath + ".vert", ec);
-		auto tFrag = std::filesystem::last_write_time(basePath + ".frag", ec);
-		return (tFrag > tVert) ? tFrag : tVert;
-	}
-}
-
+#include <sstream>
 namespace ShaderLoader {
-	std::shared_ptr<Resource<ShaderProgram>> Load(const std::string& basePath, IRenderAdapter& renderer) {
-		MGE_PROFILE_SCOPE_N("LoadShader");
-		MGE_PROFILE_TEXT(basePath.c_str(), basePath.size());
-		std::string vsPath = basePath + ".vert";
-		std::string fsPath = basePath + ".frag";
-
-		std::string vs = ReadFile(vsPath);
-		std::string fs = ReadFile(fsPath);
-		if (vs.empty() || fs.empty()) {
-			Logger::Error("ShaderLoader: cannot read " + vsPath + " or " + fsPath);
-			return nullptr;
-		}
-
-		GPUShader gpu = renderer.CompileShader(vs, fs);
-		if (gpu.programId == 0) {
-			Logger::Error("ShaderLoader: compilation failed for " + basePath);
-			return nullptr;
-		}
-
-		Resource<ShaderProgram>* raw = new Resource<ShaderProgram>{};
-		raw->path = basePath;
-		raw->data.sources.fragment = std::move(fs);
-		raw->data.sources.vertex = std::move(vs);
-		raw->data.gpu = gpu;
-
-		std::error_code ec;
-		raw->lastModified = LatestWriteTime(basePath);
-
-		auto deleter = [&renderer](Resource<ShaderProgram>* p) {
-			renderer.ReleaseShader(p->data.gpu);
-			delete p;
-		};
-
-		Logger::Info("ShaderLoader: compiled " + basePath);
-		return std::shared_ptr<Resource<ShaderProgram>>(raw, deleter);
-	}
+ShaderVersion GetVersion(const std::string& path) {
+    auto stamp = [](const std::string& name) {
+        ShaderFileVersion v; std::error_code ec;
+        v.exists = std::filesystem::is_regular_file(name, ec);
+        if (v.exists) {
+            v.modified = std::filesystem::last_write_time(name, ec);
+            v.size = std::filesystem::file_size(name, ec);
+        }
+        return v;
+    };
+    return {stamp(path + ".vert"), stamp(path + ".frag")};
 }
-
-template<>
-std::shared_ptr<Resource<ShaderProgram>>
-ResourceManager::LoadImpl<ShaderProgram>(const std::string& path) {
-	return ShaderLoader::Load(path, m_renderer);
+ReadResult ReadSources(const std::string& path) {
+    MGE_PROFILE_SCOPE_N("ShaderRead");
+    MGE_PROFILE_TEXT(path.c_str(), path.size());
+    ReadResult result;
+    result.version = GetVersion(path);
+    try {
+        auto read = [](const std::string& name) {
+            std::ifstream file(name, std::ios::binary);
+            if (!file) throw std::runtime_error("Cannot open " + name);
+            std::ostringstream stream; stream << file.rdbuf();
+            if (file.bad()) throw std::runtime_error("Cannot read " + name);
+            auto source = stream.str();
+            if (source.empty()) throw std::runtime_error("Empty shader: " + name);
+            return source;
+        };
+        result.sources.vertex = read(path + ".vert");
+        result.sources.fragment = read(path + ".frag");
+    } catch (const std::exception& e) { result.error = e.what(); }
+    result.changed = result.version != GetVersion(path);
+    return result;
 }
-
-void ResourceManager::ReloadModifiedShaders() {
-	MGE_PROFILE_SCOPE_N("HotReloadShaders");
-	auto typeIt = m_caches.find(std::type_index(typeid(ShaderProgram)));
-	if (typeIt == m_caches.end()) return;
-
-	for (auto& [path, weak] : typeIt->second) {
-		std::shared_ptr<void> alive = weak.lock();
-		if (!alive) continue;
-		auto res = std::static_pointer_cast<Resource<ShaderProgram>>(alive);
-
-		std::filesystem::file_time_type current = LatestWriteTime(res->path);
-		if (current <= res->lastModified) continue;
-
-		Logger::Info("HotReload: change detected in " + res->path);
-
-		std::string vs = ReadFile(res->path + ".vert");
-		std::string fs = ReadFile(res->path + ".frag");
-		if (vs.empty() || fs.empty()){
-			Logger::Warning("HotReload: cannot read sources for " + res->path);
-			res->lastModified = current;
-			continue;
-		}
-
-		GPUShader newGpu = m_renderer.CompileShader(vs, fs);
-		if (newGpu.programId == 0) {
-			Logger::Error("HotReload: compile failed for " + res->path
-				+ " (keeping old program)");
-			res->lastModified = current;
-			continue;
-		}
-
-		m_renderer.ReleaseShader(res->data.gpu);
-		res->data.gpu = newGpu;
-		res->data.sources.vertex = std::move(vs);
-		res->data.sources.fragment = std::move(fs);
-		res->lastModified = current;
-
-		Logger::Info("HotReload: reloaded shader " + res->path);
-	}
+std::shared_ptr<Resource<ShaderProgram>> Load(const std::string& path, IRenderAdapter& renderer) {
+    auto read = ReadSources(path);
+    if (read.changed || !read.error.empty()) return nullptr;
+    MGE_PROFILE_SCOPE_N("ShaderCompile");
+    auto gpu = renderer.CompileShader(read.sources.vertex, read.sources.fragment);
+    if (!gpu.programId) return nullptr;
+    auto result = std::shared_ptr<Resource<ShaderProgram>>(new Resource<ShaderProgram>, [&renderer](auto* p) {
+        renderer.ReleaseShader(p->data.gpu); delete p;
+    });
+    result->path = path; result->data.gpu = gpu; result->data.ownsGpu = true;
+    result->data.sources = std::move(read.sources);
+    result->data.loadedVersion = result->data.checkedVersion = read.version;
+    return result;
+}
 }

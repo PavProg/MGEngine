@@ -119,3 +119,12 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         "$<TARGET_FILE_DIR:${PROJECT_NAME}>/assets"
     COMMENT "Copying assets to build directory"
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    set(SHADER_TEST_SOURCES ${SOURCES})
+    list(FILTER SHADER_TEST_SOURCES EXCLUDE REGEX "/(main|application/application)\\.cpp$")
+    add_executable(ShaderTests tests/ShaderTests.cpp ${SHADER_TEST_SOURCES})
+    target_link_libraries(ShaderTests PRIVATE $<TARGET_PROPERTY:MyGameEngine,LINK_LIBRARIES>)
+    add_test(NAME ShaderTests COMMAND ShaderTests)
+endif()
