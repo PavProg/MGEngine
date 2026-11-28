@@ -53,23 +53,33 @@ void ResourceManager::InitPlaceholders() {
 }
 
 void ResourceManager::ReleasePlaceholders() {
-    DrainShaderDisposals();
+    DrainGpuDisposals();
     if (m_placeholderShader.programId) m_renderer.ReleaseShader(m_placeholderShader);
 	if (m_placeholderTex.textureId) m_renderer.ReleaseTexture(m_placeholderTex);
 	if (m_placeholderMesh.vao) m_renderer.ReleaseMesh(m_placeholderMesh);
 }
-void ResourceManager::DrainShaderDisposals() {
+void ResourceManager::DrainGpuDisposals() {
     assert(std::this_thread::get_id() == m_mainThread);
-    std::vector<GPUShader> pending;
-    { std::lock_guard<std::mutex> lock(m_shaderDisposals->mutex); pending.swap(m_shaderDisposals->pending); }
-    for (auto& gpu : pending) m_renderer.ReleaseShader(gpu);
+    std::vector<GPUShader> shaders;
+    std::vector<GPUMesh> meshes;
+    std::vector<GPUTexture> textures;
+    {
+        std::lock_guard<std::mutex> lock(m_gpuDisposals->mutex);
+        shaders.swap(m_gpuDisposals->pending);
+        meshes.swap(m_gpuDisposals->meshes);
+        textures.swap(m_gpuDisposals->textures);
+    }
+    for (auto& gpu : shaders) m_renderer.ReleaseShader(gpu);
+    for (auto& gpu : meshes) ReleaseAsset<Mesh>(gpu);
+    for (auto& gpu : textures) ReleaseAsset<Texture>(gpu);
 }
 void ResourceManager::PumpUploads(double budgetMs) {
     assert(std::this_thread::get_id() == m_mainThread);
-    DrainShaderDisposals();
+    DrainGpuDisposals();
     FinishShaderFailures();
     if (!m_stopping) m_queue.Pump(budgetMs);
     FinishShaderFailures();
+    FinishAssetRequests();
 }
 void ResourceManager::StopRequests() {
     assert(std::this_thread::get_id() == m_mainThread);
@@ -80,6 +90,10 @@ void ResourceManager::DropPendingUploads() {
     m_jobs.WaitIdle();
     m_queue.DropPendingFinalizers();
     m_shaderRequests.clear();
+    for (const auto& request : m_assetRequests) {
+        if (request->status != AssetRequestStatus::Done) request->onInterrupted(true);
+    }
+    m_assetRequests.clear();
     m_inFlight = 0;
     for (auto& entry : m_caches[std::type_index(typeid(ShaderProgram))]) {
         if (auto ptr = entry.second.lock()) {
@@ -91,7 +105,40 @@ void ResourceManager::DropPendingUploads() {
             }
         }
     }
-    DrainShaderDisposals();
+    DrainGpuDisposals();
+}
+
+AssetFileVersion ResourceManager::GetAssetVersion(const std::string& path) {
+    AssetFileVersion version;
+    version.exists = std::filesystem::is_regular_file(path, version.error);
+    if (version.error == std::errc::no_such_file_or_directory || version.error == std::errc::not_a_directory) {
+        version.error.clear();
+    }
+    if (!version.exists) return version;
+    version.modified = std::filesystem::last_write_time(path, version.error);
+    if (!version.error) version.size = std::filesystem::file_size(path, version.error);
+    return version;
+}
+
+void ResourceManager::ReloadModifiedTextures(bool force) {
+    ScanAssets<Texture>(force);
+}
+
+void ResourceManager::ReloadModifiedMeshes(bool force) {
+    ScanAssets<Mesh>(force);
+}
+
+void ResourceManager::FinishAssetRequests() {
+    const auto done = std::remove_if(m_assetRequests.begin(), m_assetRequests.end(), [this](const auto& request) {
+        const auto status = request->status.load();
+        if (status == AssetRequestStatus::Running) return false;
+        if (status != AssetRequestStatus::Done) {
+            --m_inFlight;
+            request->onInterrupted(status == AssetRequestStatus::Cancelled);
+        }
+        return true;
+    });
+    m_assetRequests.erase(done, m_assetRequests.end());
 }
 std::shared_ptr<Resource<ShaderProgram>> ResourceManager::LoadShader(const std::string& path, JobPriority priority, bool async) {
     assert(std::this_thread::get_id() == m_mainThread);
@@ -99,7 +146,7 @@ std::shared_ptr<Resource<ShaderProgram>> ResourceManager::LoadShader(const std::
     auto& cache = m_caches[std::type_index(typeid(ShaderProgram))];
     if (auto alive = cache[path].lock()) return std::static_pointer_cast<Resource<ShaderProgram>>(alive);
     if (!m_placeholderShader.programId) throw std::logic_error("InitPlaceholders must precede shader requests");
-    auto disposals = m_shaderDisposals;
+    auto disposals = m_gpuDisposals;
     auto r = std::shared_ptr<Resource<ShaderProgram>>(new Resource<ShaderProgram>, [disposals](auto* p) {
         if (p->data.ownsGpu && p->data.gpu.programId) {
             std::lock_guard<std::mutex> lock(disposals->mutex);
@@ -208,10 +255,6 @@ void ResourceManager::ReloadModifiedShaders() {
         }
     }
 }
-template<> std::shared_ptr<Resource<ShaderProgram>> ResourceManager::LoadImpl<ShaderProgram>(const std::string& path) {
-    return LoadShader(path, JobPriority::Normal, false);
-}
-
 void ResourceManager::FailShader(const std::shared_ptr<Resource<ShaderProgram>>& resource, const std::string& reason) {
     resource->data.pending = false;
     const auto message = resource->path + ": " + reason;

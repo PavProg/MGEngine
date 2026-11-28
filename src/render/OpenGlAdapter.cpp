@@ -265,8 +265,10 @@ void OpenGLAdapter::DeleteShaders() {
 
 GPUMesh OpenGLAdapter::UploadMesh(const MeshData& data) {     // def upload_texture(data) -> GPUTexture:
     GPUMesh m{};
+    if (data.vertices.empty() || data.indices.empty()) return m;
     m.indexCount = static_cast<int>(data.indices.size());
 
+    while (glGetError() != GL_NO_ERROR) {}
     glGenVertexArrays(1, &m.vao);
     glGenBuffers(1, &m.vbo);
     glGenBuffers(1, &m.ebo);
@@ -298,6 +300,8 @@ GPUMesh OpenGLAdapter::UploadMesh(const MeshData& data) {     // def upload_text
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, uv));
 
     glBindVertexArray(0);
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR || !m.vao || !m.vbo || !m.ebo) ReleaseMesh(m);
     return m;
 }
 
@@ -311,6 +315,14 @@ void OpenGLAdapter::ReleaseMesh(GPUMesh& m) {
 
 GPUTexture OpenGLAdapter::UploadTexture(const TextureData& d) {
     GPUTexture t{};
+    if (d.width <= 0 || d.height <= 0 || d.channels < 1 || d.channels > 4 ||
+        d.pixels.size() != static_cast<std::size_t>(d.width) * d.height * d.channels) {
+        return t;
+    }
+    const GLenum formats[] = { GL_RED, GL_RG, GL_RGB, GL_RGBA };
+    const GLenum format = formats[d.channels - 1];
+
+    while (glGetError() != GL_NO_ERROR) {}
     glGenTextures(1, &t.textureId);
     glBindTexture(GL_TEXTURE_2D, t.textureId);
 
@@ -322,13 +334,17 @@ GPUTexture OpenGLAdapter::UploadTexture(const TextureData& d) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 
-    GLenum format = (d.channels == 4) ? GL_RGBA : GL_RGB;
+    if (d.channels <= 2) {
+        const GLint swizzle[] = { GL_RED, GL_RED, GL_RED, d.channels == 2 ? GL_GREEN : GL_ONE };
+        glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, swizzle);
+    }
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
     glTexImage2D(GL_TEXTURE_2D, 0, format, d.width, d.height, 0, format, GL_UNSIGNED_BYTE, d.pixels.data());
 
     glBindTexture(GL_TEXTURE_2D, 0);
+    if (glGetError() != GL_NO_ERROR) ReleaseTexture(t);
     return t;
 }
 

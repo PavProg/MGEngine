@@ -202,13 +202,14 @@ void Application::Run() {   // Внутри разметка под tracy. Ра�
         }
 
         {
-            MGE_PROFILE_SCOPE_N("HotReload");
+            MGE_PROFILE_SCOPE_N("HotReloadScan");
             m_hotReloadAccumulator += realDelta;
             if (m_hotReloadAccumulator >= HOT_RELOAD_INTERVAL) {
                 m_hotReloadAccumulator = 0.0f;
                 if (resourceManager) {
                     resourceManager->ReloadModifiedShaders();
                     resourceManager->ReloadModifiedTextures();
+                    resourceManager->ReloadModifiedMeshes();
                 }
             }
         }

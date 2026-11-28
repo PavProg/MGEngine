@@ -19,7 +19,6 @@
 
 class IRenderAdapter;
 
-// Если ресурс жив в кэше - возвращаем его компонентам (cache hit). Если нет - вызываем LoadImpl -> положить в кэш -> вернуть (cache miss)
 
 class ResourceManager {
 public:
@@ -36,7 +35,8 @@ public:
     IRenderAdapter& GetRenderer() { return m_renderer; }
 
     void ReloadModifiedShaders();
-    void ReloadModifiedTextures();
+    void ReloadModifiedTextures(bool force = false);
+    void ReloadModifiedMeshes(bool force = false);
 
     template<typename T>
     std::shared_ptr<Resource<T>> LoadAsync(const std::string& path, JobPriority priority = JobPriority::Normal);
@@ -58,12 +58,17 @@ private:
     JobSystem& m_jobs;
     const std::thread::id m_mainThread = std::this_thread::get_id();
     bool m_stopping = false;
-    struct ShaderDisposals { std::mutex mutex; std::vector<GPUShader> pending; };
-    std::shared_ptr<ShaderDisposals> m_shaderDisposals = std::make_shared<ShaderDisposals>();
+    struct GpuDisposals {
+        std::mutex mutex;
+        std::vector<GPUShader> pending;
+        std::vector<GPUMesh> meshes;
+        std::vector<GPUTexture> textures;
+    };
+    std::shared_ptr<GpuDisposals> m_gpuDisposals = std::make_shared<GpuDisposals>();
     GPUShader m_placeholderShader;
     std::shared_ptr<Resource<ShaderProgram>> LoadShader(const std::string&, JobPriority, bool);
     void QueueShader(const std::shared_ptr<Resource<ShaderProgram>>&, JobPriority);
-    void DrainShaderDisposals();
+    void DrainGpuDisposals();
     enum class ShaderRequestStatus { Running, Failed, Cancelled, Done };
     struct ShaderRequest {
         std::weak_ptr<Resource<ShaderProgram>> resource;
@@ -85,8 +90,37 @@ private:
     GPUMesh m_placeholderMesh{};
     GPUTexture m_placeholderTex{};
 
+    enum class AssetRequestStatus { Running, Interrupted, Cancelled, Done };
+    struct AssetRequest {
+        std::atomic<AssetRequestStatus> status{AssetRequestStatus::Running};
+        std::function<void(bool)> onInterrupted;
+    };
+    std::vector<std::shared_ptr<AssetRequest>> m_assetRequests;
+
+    static AssetFileVersion GetAssetVersion(const std::string& path);
+    void FinishAssetRequests();
+    enum class AssetApplyResult { Applied, Stale, Failed };
+
+    template<typename T> using AssetData = decltype(T::cpuData);
+    template<typename T> using AssetGpu = decltype(T::gpu);
+
     template<typename T>
-    std::shared_ptr<Resource<T>> LoadImpl(const std::string& path);
+    std::shared_ptr<Resource<T>> LoadAsset(const std::string& path, JobPriority priority, bool async);
+    template<typename T>
+    static bool ReadAsset(const std::string& path, AssetData<T>& data);
+    template<typename T>
+    AssetApplyResult ApplyAsset(Resource<T>& resource, AssetData<T>& data, const AssetFileVersion& version);
+    template<typename T>
+    void ReleaseAsset(AssetGpu<T>& gpu);
+    template<typename T>
+    void ScanAssets(bool force);
+    template<typename T>
+    void QueueAsset(const std::shared_ptr<Resource<T>>& resource, AssetFileVersion version, JobPriority priority);
+    template<typename T>
+    void CompleteAsset(const std::shared_ptr<Resource<T>>& asset, AssetData<T>& data,
+        const AssetFileVersion& version, JobPriority priority, bool prepared, bool changed);
+    template<typename T>
+    void FailAsset(Resource<T>& resource, const char* reason);
 };
 
 #include "ResourceManager.tpp"

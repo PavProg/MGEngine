@@ -127,4 +127,18 @@ if(BUILD_TESTING)
     add_executable(ShaderTests tests/ShaderTests.cpp ${SHADER_TEST_SOURCES})
     target_link_libraries(ShaderTests PRIVATE $<TARGET_PROPERTY:MyGameEngine,LINK_LIBRARIES>)
     add_test(NAME ShaderTests COMMAND ShaderTests)
+
+    add_executable(AssetReloadTests
+        tests/AssetReloadTests.cpp
+        src/core/JobSystem.cpp
+        src/logger/logger.cpp
+        src/resources/ResourceManager.cpp
+        src/resources/ShaderLoader.cpp
+        src/resources/TextureLoader.cpp
+        src/resources/MeshLoader.cpp
+        src/resources/StbImage.cpp
+        src/resources/TinyObjLoader.cpp
+    )
+    target_link_libraries(AssetReloadTests PRIVATE $<TARGET_PROPERTY:MyGameEngine,LINK_LIBRARIES>)
+    add_test(NAME AssetReloadTests COMMAND AssetReloadTests)
 endif()
