@@ -46,10 +46,14 @@ namespace {
 // описание задачи в заголовке
 struct JobSystem::Job : enki::ITaskSet {
 	std::function<void()> fn;
+    std::function<void()> onCancelled;
 	const std::atomic<bool>* cancel = nullptr;
 
 	void ExecuteRange(enki::TaskSetPartition, uint32_t) override {
-		if (cancel->load()) return;
+		if (cancel->load()) {
+            if (onCancelled) RunGuarded(onCancelled);
+            return;
+        }
 		MGE_PROFILE_SCOPE_N("Job");
 		RunGuarded(fn);
 	}
@@ -91,10 +95,13 @@ void JobSystem::Shutdown() {
 	Logger::Info("JobSystem: shut down");
 }
 
-void JobSystem::Submit(std::function<void()> fn, JobPriority priority) {
+void JobSystem::Submit(std::function<void()> fn, JobPriority priority, std::function<void()> onCancelled) {
 	assert(std::this_thread::get_id() == m_mainThread && "JobSystem::Submit only from main thread");
 
-	if (m_cancel) return;
+	if (m_cancel) {
+        if (onCancelled) RunGuarded(onCancelled);
+        return;
+    }
 	if (!m_initialized) {
 		RunGuarded(fn);
 		return;
@@ -102,11 +109,13 @@ void JobSystem::Submit(std::function<void()> fn, JobPriority priority) {
 
 	auto job = std::make_unique<Job>();
 	job->fn = std::move(fn);
+    job->onCancelled = std::move(onCancelled);
 	job->cancel = &m_cancel;
 	job->m_Priority = ToEnki(priority);
 
-	m_scheduler->AddTaskSetToPipe(job.get());	// отдать задачу enkits, get получить обычный указатель
-	m_jobs.push_back(std::move(job));
+	auto* submitted = job.get();
+    m_jobs.push_back(std::move(job));
+    m_scheduler->AddTaskSetToPipe(submitted);
 }
 
 void JobSystem::ParallelFor(uint32_t count, uint32_t minRange, const std::function<void(uint32_t, uint32_t)>& fn) {
@@ -125,6 +134,12 @@ void JobSystem::ParallelFor(uint32_t count, uint32_t minRange, const std::functi
 
 	m_scheduler->AddTaskSetToPipe(&task);
 	m_scheduler->WaitforTask(&task);
+}
+
+void JobSystem::WaitIdle() {
+    assert(std::this_thread::get_id() == m_mainThread);
+    if (m_initialized) m_scheduler->WaitforAll();
+    CollectFinished();
 }
 
 // задачи fire-and-forget лежат в списке и после выполнения. чистим GetIsComplete()

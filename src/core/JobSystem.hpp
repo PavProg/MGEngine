@@ -27,7 +27,9 @@ public:
 	// Отмена неначатых задач + ожидание тех что еще в работе
 	void Shutdown();
 
-	void Submit(std::function<void()> job, JobPriority priority = JobPriority::Normal);
+	void Submit(std::function<void()> job, JobPriority priority = JobPriority::Normal,
+        std::function<void()> onCancelled = {});
+    void WaitIdle();
 
 	void ParallelFor(uint32_t count, uint32_t minRange, const std::function<void(uint32_t begin, uint32_t end)>& fn);
 
