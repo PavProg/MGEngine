@@ -8,6 +8,8 @@
 #include "ecs/World.hpp"
 #include "ecs/SystemScheduler.hpp"
 #include "scene/SceneSettings.hpp"
+#include "scene/ScenePatchApplier.hpp"
+#include "scene/SceneReloadService.hpp"
 #include "resources/ResourceManager.hpp"
 #include "core/JobSystem.hpp"
 #include "ecs/systems/CameraSystem.hpp"
@@ -49,6 +51,11 @@ class Application {
         void RegisterComponents();
 
         SceneSettings m_sceneSettings;
+        SceneReload::SceneInstance m_sceneInstance;
+        std::unique_ptr<SceneReload::SceneReloadService> m_sceneReload;
+        std::optional<SceneReload::PreparedScenePatch> m_preparedScene;
+        std::string m_sceneError;
+        void UpdateSceneReload();
 
         float m_simAccumulator = 0.0f;
         float m_simSpeed = 1.0f;

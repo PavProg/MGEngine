@@ -26,8 +26,8 @@ set(SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ecs/systems/RenderSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ecs/systems/AnimationSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ecs/systems/HierarchyUtils.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/scene/SceneLoader.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/scene/ComponentRegistry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/scene/sceneLoader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/scene/componentRegistry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/resources/ResourceManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/resources/MeshLoader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/resources/TextureLoader.cpp
@@ -39,6 +39,10 @@ set(SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/input/InputService.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ecs/systems/CameraControllerSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ecs/systems/CameraSystem.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/scene/SceneDocument.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/scene/ScenePatch.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/scene/SceneReloadService.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/scene/ScenePatchApplier.cpp
     # PhysicsSystem.cpp временно исключен: заменим физ. движком
 )
 
@@ -141,4 +145,15 @@ if(BUILD_TESTING)
     )
     target_link_libraries(AssetReloadTests PRIVATE $<TARGET_PROPERTY:MyGameEngine,LINK_LIBRARIES>)
     add_test(NAME AssetReloadTests COMMAND AssetReloadTests)
+endif()
+
+if(BUILD_TESTING)
+    add_library(SceneReloadTestCore STATIC ${SHADER_TEST_SOURCES})
+    target_link_libraries(SceneReloadTestCore PUBLIC $<TARGET_PROPERTY:MyGameEngine,LINK_LIBRARIES>)
+    foreach(test SceneDocumentTests SceneReloadServiceTests SceneReloadTests SceneReloadIntegrationTests)
+        add_executable(${test} tests/${test}.cpp)
+        target_link_libraries(${test} PRIVATE SceneReloadTestCore)
+        add_test(NAME ${test} COMMAND ${test})
+        set_tests_properties(${test} PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 30)
+    endforeach()
 endif()

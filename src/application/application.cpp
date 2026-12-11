@@ -27,7 +27,7 @@
 #include "ecs/systems/TransformSystem.hpp"
 #include "ecs/systems/HierarchyUtils.hpp"
 
-#include "scene/SceneLoader.hpp"
+#include "scene/sceneLoader.hpp"
 
 #include "resources/ResourceManager.hpp"
 #include "resources/Mesh.hpp"
@@ -140,7 +140,15 @@ bool Application::Init(int width, int height, const char* title, const BenchConf
         const bool normalLaunch = m_bench.scenario.empty();
         const char* scenePath = normalLaunch ? "assets/scenes/camera_scene.json" : "assets/scenes/test_scene.json";
 
-        if (!SceneLoader::Load(scenePath, *world, m_sceneSettings, resourceManager.get())) {
+        bool loaded=false;
+        if(normalLaunch) {
+            loaded=SceneReload::LoadSceneInstance(scenePath,*world,m_sceneSettings,resourceManager.get(),m_sceneInstance,m_sceneError);
+            if(loaded) {
+                m_sceneReload=std::make_unique<SceneReload::SceneReloadService>(*jobs,m_sceneInstance.path);
+                Logger::Info("Scene reload: "+m_sceneInstance.path.string());
+            }
+        } else loaded=SceneLoader::Load(scenePath,*world,m_sceneSettings,resourceManager.get());
+        if (!loaded) {
             Logger::Error("Failed to load scene");
             return false;
         }
@@ -192,6 +200,7 @@ void Application::Run() {   // Внутри разметка под tracy. Ра�
         scheduler->RunPhase(UpdatePhase::Input, realDelta);
 
         { MGE_PROFILE_SCOPE_N("PumpUploads"); if (resourceManager) resourceManager->PumpUploads(UPLOAD_BUDGET_MS); }
+        UpdateSceneReload();
         if (jobs) {
             jobs->CollectFinished();
             MGE_PROFILE_PLOT("JobsInFlight", static_cast<int64_t>(jobs->GetJobsInFlight()));
@@ -444,11 +453,14 @@ void Application::Shutdown() {
     Logger::Warning("Shutting down application");
 
     // 1. Сначала потоки
+    if (m_sceneReload) m_sceneReload->StopRequests();
+    m_preparedScene.reset();
     if (resourceManager) resourceManager->StopRequests();
     if (jobs) jobs->Shutdown();
     if (resourceManager) resourceManager->DropPendingUploads();
 
     // 2. ECS: системы раньше мира (они держат ссылки на World и рендер)
+    m_sceneReload.reset();
     scheduler.reset();
     input.reset();
     world.reset();
@@ -477,4 +489,90 @@ void Application::Shutdown() {
     jobs.reset();
 
     Logger::ShutDown();
+}
+
+void Application::UpdateSceneReload()
+{
+    if (!m_sceneReload)
+        return;
+    using namespace SceneReload;
+    const auto now = SceneReloadService::Clock::now();
+    auto report = [&](const std::string &error) {
+        if (error != m_sceneError)
+        {
+            Logger::Error("Scene reload " + m_sceneInstance.path.string() +
+                          " generation=" + std::to_string(m_sceneReload->LatestGeneration()) +
+                          " baseRevision=" + std::to_string(m_sceneInstance.appliedRevision) +
+                          " prepare/commit: " + error);
+            m_sceneError = error;
+        }
+    };
+    if (auto result =
+            m_sceneReload->Tick(now, m_sceneInstance.appliedDocument, m_sceneInstance.appliedRevision))
+    {
+        m_preparedScene.reset();
+        if (auto *patch = std::get_if<ScenePatch>(&result->outcome))
+        {
+            PreparedScenePatch prepared;
+            std::string error;
+            if (ScenePatchApplier::Prepare(*patch, m_sceneInstance, *world, resourceManager.get(), prepared,
+                                           error))
+                m_preparedScene = std::move(prepared);
+            else
+            {
+                report(error);
+                m_sceneReload->RetryCurrent();
+            }
+        }
+        else
+        {
+            const auto &d = std::get<SceneDiagnostic>(result->outcome);
+            report(d.field + ": " + d.message);
+        }
+    }
+    if (!m_preparedScene)
+        return;
+    if (m_preparedScene->patch.generation != m_sceneReload->LatestGeneration() ||
+        m_preparedScene->patch.baseRevision != m_sceneInstance.appliedRevision)
+    {
+        m_preparedScene.reset();
+        return;
+    }
+    std::string error;
+    auto status = ScenePatchApplier::Poll(*m_preparedScene, error);
+    if (status == PrepareStatus::Waiting)
+        return;
+    if (status == PrepareStatus::Failed)
+    {
+        report(error);
+        m_preparedScene.reset();
+        m_sceneReload->RetryCurrent();
+        return;
+    }
+    if (!m_sceneReload->CanCommit(m_preparedScene->patch, m_sceneInstance.appliedRevision, now))
+        return;
+    Entity previous = m_sceneSettings.activeCamera;
+    if (ScenePatchApplier::Commit(
+            *m_preparedScene, m_sceneInstance, *world, m_sceneSettings,
+            [&] {
+                return m_sceneReload->CanCommit(m_preparedScene->patch, m_sceneInstance.appliedRevision, now);
+            },
+            error))
+    {
+        if (previous != m_sceneSettings.activeCamera)
+            SetActiveCamera(m_sceneSettings.activeCamera);
+        Logger::Info("Scene reload " + m_sceneInstance.path.string() + " operations=" +
+                     std::to_string(m_preparedScene->patch.entities.size() +
+                                    m_preparedScene->patch.components.size() +
+                                    m_preparedScene->patch.parents.size()) +
+                     " applied generation=" + std::to_string(m_preparedScene->patch.generation) +
+                     " revision=" + std::to_string(m_sceneInstance.appliedRevision));
+        m_sceneError.clear();
+    }
+    else
+    {
+        report(error);
+        m_sceneReload->RetryCurrent();
+    }
+    m_preparedScene.reset();
 }

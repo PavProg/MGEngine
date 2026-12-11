@@ -1,5 +1,6 @@
 #include "sceneLoader.hpp"
 #include "componentRegistry.hpp"
+#include "ScenePatchApplier.hpp"
 
 #include <fstream>
 #include <stdexcept>
@@ -79,6 +80,14 @@ namespace SceneLoader {
 				return false;
 			}
 
+            if(version==2) {
+                SceneReload::SceneInstance instance;
+                std::string error;
+                if(!SceneReload::LoadSceneInstance(path,world,settings,resources,instance,error)) {
+                    Logger::Error("SceneLoader: "+path+": "+error);return false;
+                }
+                return true;
+            }
 			settings = SceneSettings{};
 
 			if (root.contains("sceneSettings")) {
